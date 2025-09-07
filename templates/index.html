@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>多智能体工单处理系统</title>
+  <style>
+    :root { --bg:#0f172a; --panel:#111827; --text:#e5e7eb; --muted:#9ca3af; --accent:#22d3ee; --ok:#34d399; --err:#f87171; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, PingFang SC, Noto Sans, Helvetica, Arial, "Microsoft YaHei", sans-serif; background: linear-gradient(120deg, #0f172a, #020617); color: var(--text); }
+    header { padding: 24px; border-bottom: 1px solid #1f2937; background: rgba(2,6,23,.6); backdrop-filter: blur(6px); position: sticky; top: 0; z-index: 10; }
+    header h1 { margin:0; font-size: 20px; font-weight: 700; letter-spacing: 0.5px; }
+    main { max-width: 980px; margin: 24px auto; padding: 0 16px 48px; }
+
+    .card { background: linear-gradient(180deg, rgba(17,24,39,0.9), rgba(2,6,23,0.8)); border: 1px solid #1f2937; border-radius: 14px; box-shadow: 0 10px 25px rgba(0,0,0,.35); overflow: hidden; }
+    .card-header { padding: 16px 18px; border-bottom: 1px solid #1f2937; display:flex; align-items:center; justify-content:space-between; }
+    .card-header h2 { margin:0; font-size: 16px; }
+
+    form { padding: 18px; display:grid; gap:12px; }
+    textarea { width: 100%; min-height: 110px; padding: 12px 12px; background: #0b1220; border: 1px solid #25324a; color: var(--text); border-radius: 10px; resize: vertical; outline: none; }
+    textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 4px rgba(34,211,238,.15); }
+    .actions { display:flex; gap:10px; align-items:center; }
+    button { background: linear-gradient(90deg, #06b6d4, #22d3ee); color:#001018; border: none; border-radius: 10px; padding: 10px 14px; font-weight: 700; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: not-allowed; }
+
+    .grid { display:grid; grid-template-columns: 1fr 1fr; gap:16px; margin-top:16px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+
+    .logbox { padding: 0; }
+    .log { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; background: #0b1220; color: #cbd5e1; margin: 0; max-height: 460px; overflow: auto; padding: 12px; border-top: 1px solid #1f2937; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .muted { color: var(--muted); }
+    .final { white-space: pre-wrap; line-height: 1.5; color: #e2e8f0; }
+    .badge { display:inline-flex; padding: 2px 8px; border-radius: 999px; font-size: 12px; border: 1px solid #1f2937; background:#0b1220; color:#a5b4fc; }
+  </style>
+  <!-- 增强样式：新增进度条、次级按钮与加载动画 -->
+    <style>
+      /* 追加更细腻的渐变与效果 */
+      .btn-secondary { background: linear-gradient(90deg,#334155,#475569); color:#e5e7eb; border: none; border-radius: 10px; padding: 8px 12px; cursor: pointer; }
+      .btn-secondary:hover { filter: brightness(1.05); }
+  
+      .progress { height: 8px; background: #0b1220; border: 1px solid #1f2937; border-radius: 999px; overflow: hidden; margin: 10px 14px 0; }
+      .progress-bar { height: 100%; width: 0%; background: linear-gradient(90deg, #22d3ee, #06b6d4); transition: width .35s ease; }
+  
+      .spinner { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.45); border-top-color: #001018; border-radius: 50%; display: inline-block; margin-right: 8px; animation: spin .8s linear infinite; vertical-align: -2px; }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      /* 新增：智能体状态卡片容器，一行四个 */
+      .agent-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap:16px; margin-top:16px; }
+      @media (max-width: 900px) { .agent-grid { grid-template-columns: repeat(2, 1fr); } }
+      @media (max-width: 520px) { .agent-grid { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body>
+  <header>
+    <h1>多智能体工单处理系统 · Python + Flask + Qwen</h1>
+  </header>
+  <main>
+    <div class="card">
+      <div class="card-header">
+        <h2>提交工单</h2>
+        <span class="badge" id="job-badge">未开始</span>
+      </div>
+      <form id="ticket-form">
+        <label for="ticket" class="muted">请输入你的问题或诉求（示例：我想申请退款，订单号 123456）</label>
+        <textarea id="ticket" name="ticket" placeholder="在此输入工单内容..."></textarea>
+        <div class="actions">
+          <button type="submit" id="submit-btn"><span class="spinner" id="btn-spinner" style="display:none"></span>提交工单</button>
+          <span class="muted" id="job-id"></span>
+        </div>
+      </form>
+    </div>
+<!-- 四个智能体状态：上方显示，一行四个 -->
+    <div class="agent-grid" id="agent-cards">
+      <div class="card">
+        <div class="card-header"><h2>Scheduler</h2><span class="badge" id="ag-scheduler">pending</span></div>
+        <div style="padding: 16px" class="muted">
+          调度整个流程，串联各个智能体。
+          <div class="muted" id="ag-scheduler-time" style="margin-top:6px">耗时：-</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>Classifier</h2><span class="badge" id="ag-classifier">pending</span></div>
+        <div style="padding: 16px" class="muted">
+          识别工单类型，输出分类结果。
+          <div class="muted" id="ag-classifier-time" style="margin-top:6px">耗时：-</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>Handler</h2><span class="badge" id="ag-handler">pending</span></div>
+        <div style="padding: 16px" class="muted">
+          调用大模型生成回复内容。
+          <div class="muted" id="ag-handler-time" style="margin-top:6px">耗时：-</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>Summarizer</h2><span class="badge" id="ag-summarizer">pending</span></div>
+        <div style="padding: 16px" class="muted">
+          整合形成最终报告或结论。
+          <div class="muted" id="ag-summarizer-time" style="margin-top:6px">耗时：-</div>
+        </div>
+      </div>
+    </div>
+    <div class="grid">
+      <div class="card logbox">
+        <div class="card-header" style="display:flex;justify-content:space-between;align-items:center">
+          <h2>处理流程日志（实时）</h2>
+          <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:flex-end">
+            <div class="muted" id="stage-text">阶段：未开始</div>
+            <div class="muted" id="total-time">总耗时：-</div>
+            <div class="muted" id="start-time">开始：-</div>
+            <div class="muted" id="finish-time">结束：-</div>
+            <button id="dl-logs" class="btn-secondary">下载日志</button>
+            <button id="dl-final" class="btn-secondary">下载回复</button>
+          </div>
+        </div>
+        <div class="progress"><div id="progress-bar" class="progress-bar" style="width:0%"></div></div>
+        <pre id="logs" class="log"></pre>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>最终 AI 回复</h2></div>
+        <div style="padding: 16px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <div class="muted">生成内容（模型：<span id="model-name">-</span>）</div>
+            <button id="copy-btn" class="btn-secondary">复制回复</button>
+          </div>
+          <div id="final" class="final">尚无结果</div>
+        </div>
+      </div>
+    </div>
+
+    
+  </main>
+
+  <script>
+    const form = document.getElementById('ticket-form');
+    const btn = document.getElementById('submit-btn');
+    const logsEl = document.getElementById('logs');
+    const finalEl = document.getElementById('final');
+    const badgeEl = document.getElementById('job-badge');
+    const jobIdEl = document.getElementById('job-id');
+    const btnSpinner = document.getElementById('btn-spinner');
+    const progressBar = document.getElementById('progress-bar');
+    const stageText = document.getElementById('stage-text');
+    const modelNameEl = document.getElementById('model-name');
+
+    // 新增：获取四个智能体状态徽章与耗时节点
+    const agScheduler = document.getElementById('ag-scheduler');
+    const agClassifier = document.getElementById('ag-classifier');
+    const agHandler = document.getElementById('ag-handler');
+    const agSummarizer = document.getElementById('ag-summarizer');
+    const agSchedulerTime = document.getElementById('ag-scheduler-time');
+    const agClassifierTime = document.getElementById('ag-classifier-time');
+    const agHandlerTime = document.getElementById('ag-handler-time');
+    const agSummarizerTime = document.getElementById('ag-summarizer-time');
+    const totalTimeEl = document.getElementById('total-time');
+    const startTimeEl = document.getElementById('start-time');
+    const finishTimeEl = document.getElementById('finish-time');
+    const dlLogsBtn = document.getElementById('dl-logs');
+    const dlFinalBtn = document.getElementById('dl-final');
+
+    function setBadgeColor(el, status){
+      if(!el) return;
+      let color = '#a5b4fc';
+      if(status === 'in_progress') color = '#22d3ee';
+      else if(status === 'done') color = '#34d399';
+      else if(status === 'error') color = '#f87171';
+      el.textContent = status || 'pending';
+      el.style.color = color;
+    }
+
+    function renderAgentStatus(agent_status){
+      const s = agent_status || {};
+      setBadgeColor(agScheduler, s['Scheduler'] || 'pending');
+      setBadgeColor(agClassifier, s['Classifier'] || 'pending');
+      setBadgeColor(agHandler, s['Handler'] || 'pending');
+      setBadgeColor(agSummarizer, s['Summarizer'] || 'pending');
+    }
+
+    function formatDuration(ms){
+      if(typeof ms !== 'number' || !isFinite(ms) || ms <= 0) return '-';
+      if(ms < 1000) return Math.round(ms) + ' ms';
+      return (ms/1000).toFixed(2) + ' s';
+    }
+
+    function formatTs(ts){
+      if(typeof ts !== 'number' || !isFinite(ts) || ts <= 0) return '-';
+      const d = new Date(ts * 1000);
+      const p = (n)=> String(n).padStart(2,'0');
+      return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    }
+
+    function renderTimes(agent_times, timing, status){
+      const times = agent_times || {};
+      const setTime = (el, ms) => { if(el) el.textContent = '耗时：' + formatDuration(ms); };
+      setTime(agSchedulerTime, times['Scheduler']);
+      setTime(agClassifierTime, times['Classifier']);
+      setTime(agHandlerTime, times['Handler']);
+      setTime(agSummarizerTime, times['Summarizer']);
+
+      if(totalTimeEl){
+        let txt = '-';
+        if(timing){
+          if(typeof timing.duration_ms === 'number' && timing.duration_ms > 0){
+            txt = formatDuration(timing.duration_ms);
+          } else if(status === 'running' && typeof timing.started_at_ts === 'number' && timing.started_at_ts > 0){
+            const elapsedMs = Date.now() - timing.started_at_ts * 1000;
+            txt = formatDuration(elapsedMs);
+          }
+        }
+        totalTimeEl.textContent = '总耗时：' + txt;
+      }
+      if(startTimeEl){ startTimeEl.textContent = '开始：' + (timing ? formatTs(timing.started_at_ts) : '-'); }
+      if(finishTimeEl){ finishTimeEl.textContent = '结束：' + (timing ? formatTs(timing.finished_at_ts) : '-'); }
+    }
+
+    const copyBtn = document.getElementById('copy-btn');
+    if(copyBtn){
+      copyBtn.addEventListener('click', ()=>{
+        const text = (finalEl.textContent || '').trim();
+        if(!text) { alert('暂无可复制内容'); return; }
+        navigator.clipboard.writeText(text).then(()=> alert('已复制到剪贴板')); 
+      });
+    }
+
+    function setProgress(p){ if(progressBar){ progressBar.style.width = Math.min(100, Math.max(0, p)) + '%'; } }
+    function computeProgress(status, logs){
+      let p = 10;
+      const all = (logs || []).join('\n');
+      if(all.includes('\"action\":\"classify\"') || all.includes('classification_result')) p = 40;
+      if(all.includes('\"action\":\"handle\"') || all.includes('handle_result')) p = Math.max(p, 70);
+      if(all.includes('\"action\":\"summarize\"') || all.includes('summary_result')) p = Math.max(p, 90);
+      if(status === 'done') p = 100;
+      if(status === 'error') p = 100;
+      return p;
+    }
+
+    function setStage(text){ if(stageText){ stageText.textContent = '阶段：' + (text || '未开始'); } }
+
+    function extractModelFromLogs(logs){
+      try{
+        const reversed = (logs||[]).slice().reverse();
+        for(const line of reversed){
+          const idx = line.indexOf('{');
+          if(idx>=0){
+            const maybe = line.slice(idx);
+            const obj = JSON.parse(maybe);
+            if(obj && obj.type==='mcp.message' && obj.action==='handle_result' && obj.content && obj.content.model){
+              return obj.content.model;
+            }
+          }
+        }
+      }catch(e){ /* ignore */ }
+      return null;
+    }
+
+    let currentJobId = null;
+    let timer = null;
+
+    function setBadge(text, color){ badgeEl.textContent = text; badgeEl.style.color = color || '#a5b4fc'; }
+
+    function renderLogs(lines){
+      logsEl.textContent = (lines || []).join('\n');
+      logsEl.scrollTop = logsEl.scrollHeight;
+    }
+
+    async function poll(){
+      if(!currentJobId) return;
+      try{
+        const res = await fetch(`/status?job_id=${currentJobId}`);
+        const data = await res.json();
+        if(!data.ok){
+          renderLogs([`[ERROR] ${data.error || '未知错误'}`]);
+          setBadge('错误', '#f87171');
+          setStage('错误');
+          if(timer) clearInterval(timer);
+          return;
+        }
+        renderLogs(data.logs || []);
+        setProgress(computeProgress(data.status, data.logs));
+        setStage(data.stage || inferStageFromLogs(data.logs));
+        renderAgentStatus(data.agent_status);
+        renderTimes(data.agent_times, data.timing, data.status);
+
+        const m = extractModelFromLogs(data.logs);
+        if(m && modelNameEl){ modelNameEl.textContent = m; }
+
+        if(data.status === 'done'){
+          finalEl.textContent = data.final_reply || '（无内容）';
+          setBadge('已完成', '#34d399');
+          if(btnSpinner) btnSpinner.style.display = 'none';
+          if(timer) clearInterval(timer);
+        } else if(data.status === 'running'){
+          setBadge('处理中...', '#22d3ee');
+          if(btnSpinner) btnSpinner.style.display = 'inline-block';
+        } else if(data.status === 'error'){
+          setBadge('错误', '#f87171');
+          if(btnSpinner) btnSpinner.style.display = 'none';
+          if(timer) clearInterval(timer);
+        }
+      }catch(err){
+        renderLogs([`[ERROR] ${err}`]);
+        setBadge('错误', '#f87171');
+        setStage('错误');
+        if(timer) clearInterval(timer);
+      }
+    }
+
+    function inferStageFromLogs(logs){
+      const all = (logs||[]).join('\n');
+      if(all.includes('\"action\":\"summarize\"')) return '总结中';
+      if(all.includes('\"action\":\"handle\"')) return '生成回复中';
+      if(all.includes('\"action\":\"classify\"')) return '分类中';
+      return '准备中';
+    }
+
+    form.addEventListener('submit', async (e)=>{
+      e.preventDefault();
+      const text = (new FormData(form)).get('ticket')?.toString().trim();
+      if(!text){ alert('请输入工单内容'); return; }
+      btn.disabled = true; setBadge('提交中...', '#22d3ee');
+      if(btnSpinner) btnSpinner.style.display = 'inline-block';
+      finalEl.textContent = '尚无结果';
+      logsEl.textContent = '';
+      // 重置耗时显示
+      renderTimes({}, {started_at_ts: null, finished_at_ts: null, duration_ms: null}, 'idle');
+      if(startTimeEl) startTimeEl.textContent = '开始：-';
+      if(finishTimeEl) finishTimeEl.textContent = '结束：-';
+      try{
+        const res = await fetch('/submit', { method:'POST', body: new FormData(form) });
+        const data = await res.json();
+        if(!data.ok){ alert(data.error || '提交失败'); btn.disabled = false; if(btnSpinner) btnSpinner.style.display = 'none'; setBadge('未开始'); return; }
+        currentJobId = data.job_id; jobIdEl.textContent = `任务ID：${currentJobId}`;
+        setBadge('处理中...', '#22d3ee');
+        setStage('排队中');
+        btn.disabled = false;
+        timer = setInterval(poll, 1000);
+        poll();
+      }catch(err){
+        alert('提交失败：' + err);
+        btn.disabled = false; if(btnSpinner) btnSpinner.style.display = 'none'; setBadge('未开始');
+        setStage('未开始');
+      }
+    });
+  </script>
+ </body>
+ </html>
